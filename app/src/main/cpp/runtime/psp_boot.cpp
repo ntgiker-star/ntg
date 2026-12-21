@@ -127,6 +127,8 @@ std::string traceFirstBoot(
     }
 
     std::array<uint32_t, 32> r{};
+    std::array<float, 32> fpr{};
+    uint32_t fcr31 = 0;
     uint32_t hi = 0, lo = 0;
     r[28] = gp;
     uint32_t endAddr = p_vaddr + p_memsz;
@@ -146,7 +148,7 @@ std::string traceFirstBoot(
     uint32_t savedIntr = 1;
     constexpr uint64_t kMaxSteps = 15000000ULL;
     std::string stop = "batas langkah (15M instruksi)";
-    o << "\nJejak panggilan stub sce* (HLE tahap 2):\n";
+    o << "\nJejak panggilan stub sce* (HLE tahap 3):\n";
 
     uint64_t step = 0;
     for (; step < kMaxSteps; ++step) {
@@ -200,6 +202,8 @@ std::string traceFirstBoot(
                 ret = 0;
             } else if (sit->second.nid == 0xB7D098C6u) { // sceKernelCreateMutex
                 ret = nextMutexId++;
+            } else if (sit->second.nid == 0x94AA61EEu) { // sceKernelDelayThread / wait
+                ret = 0;
             }
             r[2] = ret; pc = r[31]; npc = pc + 4u;
             continue;
@@ -284,6 +288,40 @@ std::string traceFirstBoot(
             case 0x0D: r[rt] = r[rs] | uimm; break;
             case 0x0E: r[rt] = r[rs] ^ uimm; break;
             case 0x0F: r[rt] = uimm << 16; break;
+            case 0x11: { // COP1 (FPU) minimal
+                if (rs == 0x00) { // MFC1
+                    uint32_t bits = 0; std::memcpy(&bits, &fpr[rd], 4); r[rt] = bits;
+                } else if (rs == 0x04) { // MTC1
+                    std::memcpy(&fpr[rd], &r[rt], 4);
+                } else if (rs == 0x02) { // CFC1
+                    r[rt] = (rd == 31) ? fcr31 : 0;
+                } else if (rs == 0x06) { // CTC1
+                    if (rd == 31) fcr31 = r[rt];
+                } else if (rs == 0x08) { // BC1F/BC1T
+                    bool cc = (fcr31 & (1u << 23)) != 0;
+                    bool take = (rt & 1u) ? cc : !cc;
+                    if (take) nextNpc = btgt;
+                } else if (rs == 0x10) { // S format
+                    uint32_t fd = sh, fs = rd, ft = rt;
+                    switch (fn) {
+                        case 0x00: fpr[fd] = fpr[fs] + fpr[ft]; break;
+                        case 0x01: fpr[fd] = fpr[fs] - fpr[ft]; break;
+                        case 0x02: fpr[fd] = fpr[fs] * fpr[ft]; break;
+                        case 0x03: fpr[fd] = (fpr[ft] != 0.0f) ? (fpr[fs] / fpr[ft]) : 0.0f; break;
+                        case 0x06: fpr[fd] = fpr[fs]; break;
+                        case 0x07: fpr[fd] = -fpr[fs]; break;
+                        case 0x0D: { int32_t iv = int32_t(fpr[fs]); std::memcpy(&fpr[fd], &iv, 4); break; }
+                        default: break;
+                    }
+                } else if (rs == 0x14) { // W format (CVT.S.W)
+                    uint32_t fd = sh, fs = rd;
+                    if (fn == 0x20) {
+                        int32_t iv = 0; std::memcpy(&iv, &fpr[fs], 4);
+                        fpr[fd] = float(iv);
+                    }
+                }
+                break;
+            }
             case 0x14: if (r[rs] == r[rt]) nextNpc = btgt; else { nextPc = pc + 8u; nextNpc = pc + 12u; } break;
             case 0x15: if (r[rs] != r[rt]) nextNpc = btgt; else { nextPc = pc + 8u; nextNpc = pc + 12u; } break;
             case 0x16: if (int32_t(r[rs]) <= 0) nextNpc = btgt; else { nextPc = pc + 8u; nextNpc = pc + 12u; } break;
@@ -353,6 +391,20 @@ std::string traceFirstBoot(
                 mem.wu32(al, w); break;
             }
             case 0x2F: break;
+            case 0x31: { // LWC1
+                uint32_t v = 0;
+                if (!mem.ru32(ea, v)) { stop = "lwc1 @" + hex32(ea); ok = false; }
+                else std::memcpy(&fpr[rt], &v, 4);
+                break;
+            }
+            case 0x39: { // SWC1
+                uint32_t v = 0; std::memcpy(&v, &fpr[rt], 4);
+                if (ea < 0x00010000u) {
+                    if (mem.nullStores < 10) o << "  [NULL_STORE swc1 @" << hex32(ea) << " pc=" << hex32(pc) << "]\n";
+                    ++mem.nullStores;
+                } else if (!mem.wu32(ea, v)) { stop = "swc1 @" + hex32(ea); ok = false; }
+                break;
+            }
             default: stop = "Opcode op=" + hex32(op) + " ins=" + hex32(ins) + " pc=" + hex32(pc); ok = false; break;
         }
         r[0] = 0;
