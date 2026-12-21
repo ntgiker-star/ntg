@@ -1,31 +1,23 @@
-cmake_minimum_required(VERSION 3.22.1)
-project(pspport_native LANGUAGES C CXX)
+#include <jni.h>
+#include <unistd.h>
+#include <string>
+#include <android/log.h>
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PSPPort", __VA_ARGS__)
 
-file(GLOB_RECURSE GENERATED_SRC CONFIGURE_DEPENDS "generated/*.cpp")
-file(GLOB_RECURSE RUNTIME_SRC   CONFIGURE_DEPENDS "runtime/*.cpp")
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_contoh_pspport_MainActivity_nativeOnIsoFd(JNIEnv* env, jobject /* this */, jint fd) {
+    char magic[6] = {0};
+    ssize_t n = pread(fd, magic, 5, 0x8001);
 
-add_library(main SHARED
-    main.cpp
-    ${GENERATED_SRC}
-    ${RUNTIME_SRC}
-)
+    std::string msg;
+    if (n == 5 && std::string(magic, 5) == "CD001") {
+        msg = "ISO valid (CD001 terbaca di libmain.so).\nfd=" + std::to_string(fd);
+        LOGI("%s", msg.c_str());
+    } else {
+        msg = "File yang dipilih bukan ISO9660 valid.";
+    }
 
-target_include_directories(main PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/generated
-    ${CMAKE_CURRENT_SOURCE_DIR}/runtime
-)
-
-find_library(log-lib log)
-find_library(android-lib android)
-find_library(egl-lib EGL)
-find_library(gles3-lib GLESv3)
-
-target_link_libraries(main
-    ${log-lib}
-    ${android-lib}
-    ${egl-lib}
-    ${gles3-lib}
-)
+    close(fd);
+    return env->NewStringUTF(msg.c_str());
+}
