@@ -357,4 +357,29 @@ std::string inspectAndTraceElf(const uint8_t* data, size_t size) {
             if (lenW < 5 || lenW > 8) break;
             uint32_t nOff = 0, nidOff = 0;
             std::string libName = "(?)";
-            if (v2o(namePtr, 1, nOff)) readLibName(d
+                    if (v2o(namePtr, 1, nOff)) readLibName(data, size, nOff, libName);
+            LibSummary ls{libName, lMaj, lMin, cnt, {}};
+            if (cnt && cnt <= 512 && v2o(nidPtr, uint32_t(cnt) * 4u, nidOff)) {
+                for (uint16_t i = 0; i < cnt; ++i) {
+                    uint32_t nid = r32(data + nidOff + i * 4u), sa = stubPtr + uint32_t(i) * 8u;
+                    ls.nids.emplace_back(sa, nid);
+                    stubMap[sa] = StubTarget{libName, nid};
+                }
+            }
+            libs.push_back(std::move(ls));
+            cur += uint32_t(lenW) * 4u;
+        }
+        break;
+    }
+
+    std::string trOut = traceFirstBoot(data, size, e_entry, p_off, p_va, p_fsz, p_msz, gp, stubMap);
+    std::ostringstream no;
+    no << "\n=== DAFTAR NID LENGKAP (" << libs.size() << " lib, " << stubMap.size() << " stub) ===\n";
+    for (const auto& l : libs) {
+        no << "[" << l.name << "] (" << l.count << ")\n";
+        for (const auto& p : l.nids) no << "  " << hex32(p.first) << " -> " << hex32(p.second) << "\n";
+    }
+    return h.str() + trOut + no.str();
+}
+// END_OF_PSP_BOOT_CPP
+
