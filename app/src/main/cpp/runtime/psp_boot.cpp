@@ -137,6 +137,8 @@ std::string traceFirstBoot(
     r[29] = stackTop - 80u; r[4] = argLen; r[5] = argPtr; r[31] = kExitSentinel;
 
     uint32_t pc = e_entry, npc = pc + 4u, stubCalls = 0, lastStub = 0, streak = 0;
+uint32_t pendingEntry = 0, pendingStack = 0x8000u, lastThreadId = 0;
+    
     constexpr uint64_t kMaxSteps = 15000000ULL;
     std::string stop = "batas langkah (15M instruksi)";
     o << "\nJejak panggilan stub sce* (dry-run, $v0=0):\n";
@@ -158,8 +160,23 @@ std::string traceFirstBoot(
                 stop = (streak >= 6) ? "loop berulang pada stub yang sama" : "mencapai 35 panggilan stub";
                 break;
             }
-            r[2] = 0; pc = r[31]; npc = pc + 4u;
-            continue;
+            uint32_t ret = 0;
+if (sit->second.nid == 0x446D8DE6u) { // sceKernelCreateThread
+    pendingEntry = r[5];
+    pendingStack = r[7] ? r[7] : 0x8000u;
+    lastThreadId = 1;
+    ret = lastThreadId;
+} else if (sit->second.nid == 0xF475845Du && r[4] == lastThreadId && pendingEntry) { // sceKernelStartThread
+    o << "    --> LOMPAT KE user_main @ " << hex32(pendingEntry) << "\n";
+    uint32_t newSp = stackTop - 0x10000u;
+    r[29] = newSp; r[4] = r[5]; r[5] = r[6]; r[31] = kExitSentinel;
+    pc = pendingEntry; npc = pc + 4u;
+    pendingEntry = 0;
+    continue;
+}
+r[2] = ret; pc = r[31]; npc = pc + 4u;
+continue;
+
         }
 
         uint32_t ins = 0;
