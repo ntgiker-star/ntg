@@ -126,7 +126,7 @@ std::string listDir(int fd, const IsoEntry& dir, size_t maxItems) {
         uint32_t secIdx = off / kSectorSize;
         uint32_t secOff = off % kSectorSize;
         if (secIdx != loadedSec) {
-            if (!readAll(fd, sector, kSectorSize, (static_cast<uint64_t>(dirLba_safe: dir.lba) + secIdx) * kSectorSize)) break;
+            if (!readAll(fd, sector, kSectorSize, (static_cast<uint64_t>(dir.lba) + secIdx) * kSectorSize)) break;
             loadedSec = secIdx;
         }
         uint8_t recLen = sector[secOff];
@@ -251,17 +251,7 @@ Java_com_contoh_pspport_MainActivity_nativeOnIsoFd(JNIEnv* env, jobject /* this 
     close(fd);
     return env->NewStringUTF(out.c_str());
 }
-E(buf.data() + 0x12);
-    uint32_t e_entry = readU32LE(buf.data() + 0x18);
-    uint32_t e_phoff = readU32LE(buf.data() + 0x1C);
-    uint16_t e_phentsize = readU16LE(buf.data() + 0x2A);
-    uint16_t e_phnum = readU16LE(buf.data() + 0x2C);
-    uint16_t e_shnum = readU16LE(buf.data() + 0x30);
-
-    oss << "type=0x" << std::hex << std::uppercase << e_type << std::dec
-        << " machine=" << e_machine
-        << " entry=" << hex32(e_entry)
-        << " ph=" << e_phnum << " sh=" << e_shnum << "\n";
+=" << e_shnum << "\n";
 
     if (e_phnum == 0 || e_phentsize < 32 ||
         static_cast<uint64_t>(e_phoff) + e_phentsize > buf.size()) {
