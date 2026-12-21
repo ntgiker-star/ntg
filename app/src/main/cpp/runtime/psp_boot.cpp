@@ -69,6 +69,7 @@ bool readModName(const uint8_t* buf, size_t sz, uint32_t off, std::string& out) 
 
 struct PspMemory {
     std::vector<uint8_t> ram, vram, spad;
+    uint32_t nullStores = 0;
     PspMemory() : ram(kRamSize, 0), vram(kVramSize, 0), spad(kSpadSize, 0) {}
     uint8_t* tr(uint32_t a, uint32_t len) {
         if (!a) return nullptr;
@@ -141,9 +142,10 @@ std::string traceFirstBoot(
     uint32_t heapNext = (p_vaddr + p_memsz + 0xFFFFu) & ~0xFFFFu;
     std::unordered_map<uint32_t, uint32_t> memBlocks;
     uint32_t nextMemId = 1;
+    uint32_t savedIntr = 1;
     constexpr uint64_t kMaxSteps = 15000000ULL;
     std::string stop = "batas langkah (15M instruksi)";
-    o << "\nJejak panggilan stub sce* (dry-run, $v0=0):\n";
+    o << "\nJejak panggilan stub sce* (HLE tahap 1):\n";
 
     uint64_t step = 0;
     for (; step < kMaxSteps; ++step) {
@@ -152,14 +154,14 @@ std::string traceFirstBoot(
         if (sit != stubs.end()) {
             ++stubCalls;
             streak = (pc == lastStub) ? (streak + 1) : (lastStub = pc, 1);
-            if (stubCalls <= 35) {
+            if (stubCalls <= 45) {
                 o << "  [#" << stubCalls << " @" << step << "] " << sit->second.lib << " NID=" << hex32(sit->second.nid) << "\n    a0=" << hex32(r[4]);
                 auto s0 = mem.cstr(r[4]);
                 if (!s0.empty()) o << "(\"" << s0 << "\")";
                 o << " a1=" << hex32(r[5]) << " a2=" << hex32(r[6]) << " a3=" << hex32(r[7]) << " ra=" << hex32(r[31]) << "\n";
             }
-            if (stubCalls >= 35 || streak >= 6) {
-                stop = (streak >= 6) ? "loop berulang pada stub yang sama" : "mencapai 35 panggilan stub";
+            if (stubCalls >= 45 || streak >= 6) {
+                stop = (streak >= 6) ? "loop berulang pada stub yang sama" : "mencapai 45 panggilan stub";
                 break;
             }
             uint32_t ret = 0;
@@ -189,6 +191,12 @@ std::string traceFirstBoot(
             } else if (sit->second.nid == 0x9D9A5BA1u) { // sceKernelGetBlockHeadAddr
                 auto it = memBlocks.find(r[4]);
                 ret = (it != memBlocks.end()) ? it->second : 0;
+            } else if (sit->second.nid == 0x092968F4u) { // sceKernelCpuSuspendIntr
+                ret = savedIntr;
+                savedIntr = 0;
+            } else if (sit->second.nid == 0x5F10D406u) { // sceKernelCpuResumeIntr
+                savedIntr = r[4];
+                ret = 0;
             }
             r[2] = ret; pc = r[31]; npc = pc + 4u;
             continue;
@@ -309,15 +317,30 @@ std::string traceFirstBoot(
                 r[rt] = m == 0 ? w : m == 1 ? ((r[rt] & 0xFF000000u) | (w >> 8)) : m == 2 ? ((r[rt] & 0xFFFF0000u) | (w >> 16)) : ((r[rt] & 0xFFFFFF00u) | (w >> 24));
                 break;
             }
-            case 0x28: if (!mem.wu8(ea, uint8_t(r[rt]))) { stop = "sb @" + hex32(ea); ok = false; } break;
-            case 0x29: if (!mem.wu16(ea, uint16_t(r[rt]))) { stop = "sh @" + hex32(ea); ok = false; } break;
+            case 0x28:
+                if (ea < 0x00010000u) {
+                    if (mem.nullStores < 10) o << "  [NULL_STORE sb @" << hex32(ea) << " pc=" << hex32(pc) << "]\n";
+                    ++mem.nullStores;
+                } else if (!mem.wu8(ea, uint8_t(r[rt]))) { stop = "sb @" + hex32(ea); ok = false; }
+                break;
+            case 0x29:
+                if (ea < 0x00010000u) {
+                    if (mem.nullStores < 10) o << "  [NULL_STORE sh @" << hex32(ea) << " pc=" << hex32(pc) << "]\n";
+                    ++mem.nullStores;
+                } else if (!mem.wu16(ea, uint16_t(r[rt]))) { stop = "sh @" + hex32(ea); ok = false; }
+                break;
             case 0x2A: {
                 uint32_t w = 0, al = ea & ~3u, m = ea & 3u;
                 if (!mem.ru32(al, w)) { stop = "swl @" + hex32(ea); ok = false; break; }
                 w = m == 0 ? ((w & 0xFFFFFF00u) | (r[rt] >> 24)) : m == 1 ? ((w & 0xFFFF0000u) | (r[rt] >> 16)) : m == 2 ? ((w & 0xFF000000u) | (r[rt] >> 8)) : r[rt];
                 mem.wu32(al, w); break;
             }
-            case 0x2B: if (!mem.wu32(ea, r[rt])) { stop = "sw @" + hex32(ea); ok = false; } break;
+            case 0x2B:
+                if (ea < 0x00010000u) {
+                    if (mem.nullStores < 10) o << "  [NULL_STORE sw @" << hex32(ea) << " val=" << hex32(r[rt]) << " pc=" << hex32(pc) << "]\n";
+                    ++mem.nullStores;
+                } else if (!mem.wu32(ea, r[rt])) { stop = "sw @" + hex32(ea); ok = false; }
+                break;
             case 0x2E: {
                 uint32_t w = 0, al = ea & ~3u, m = ea & 3u;
                 if (!mem.ru32(al, w)) { stop = "swr @" + hex32(ea); ok = false; break; }
@@ -333,7 +356,7 @@ std::string traceFirstBoot(
     }
 
     if (!stubCalls) o << "  (belum sampai panggilan stub sce*)\n";
-    o << "Berhenti di langkah " << step << ": " << stop << "\n";
+    o << "Berhenti di langkah " << step << ": " << stop << " (nullStores=" << mem.nullStores << ")\n";
     o << "Register akhir: pc=" << hex32(pc) << " sp=" << hex32(r[29]) << " gp=" << hex32(r[28]) << " ra=" << hex32(r[31]) << "\n";
     return o.str();
 }
