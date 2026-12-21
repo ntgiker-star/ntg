@@ -142,10 +142,11 @@ std::string traceFirstBoot(
     uint32_t heapNext = (p_vaddr + p_memsz + 0xFFFFu) & ~0xFFFFu;
     std::unordered_map<uint32_t, uint32_t> memBlocks;
     uint32_t nextMemId = 1;
+    uint32_t nextMutexId = 1;
     uint32_t savedIntr = 1;
     constexpr uint64_t kMaxSteps = 15000000ULL;
     std::string stop = "batas langkah (15M instruksi)";
-    o << "\nJejak panggilan stub sce* (HLE tahap 1):\n";
+    o << "\nJejak panggilan stub sce* (HLE tahap 2):\n";
 
     uint64_t step = 0;
     for (; step < kMaxSteps; ++step) {
@@ -197,6 +198,8 @@ std::string traceFirstBoot(
             } else if (sit->second.nid == 0x5F10D406u) { // sceKernelCpuResumeIntr
                 savedIntr = r[4];
                 ret = 0;
+            } else if (sit->second.nid == 0xB7D098C6u) { // sceKernelCreateMutex
+                ret = nextMutexId++;
             }
             r[2] = ret; pc = r[31]; npc = pc + 4u;
             continue;
@@ -225,8 +228,8 @@ std::string traceFirstBoot(
                     case 0x07: r[rd] = uint32_t(int32_t(r[rt]) >> (r[rs] & 31u)); break;
                     case 0x08: nextNpc = r[rs]; break;
                     case 0x09: { uint32_t d = r[rs]; r[rd] = pc + 8u; nextNpc = d; break; }
-                    case 0x0A: if (!r[rt]) r[rd] = r[rs]; break;
-                    case 0x0B: if (r[rt]) r[rd] = r[rs]; break;
+                    case 0x0A: if (!r[rt]) r[rd] = r[rs]; break; // MOVZ
+                    case 0x0B: if (r[rt]) r[rd] = r[rs]; break;  // MOVN
                     case 0x0C: stop = "SYSCALL code=" + hex32((ins >> 6) & 0xFFFFFu) + " pc=" + hex32(pc); ok = false; break;
                     case 0x0D: stop = "BREAK code=" + hex32((ins >> 6) & 0xFFFFFu) + " pc=" + hex32(pc); ok = false; break;
                     case 0x0F: break;
@@ -250,6 +253,8 @@ std::string traceFirstBoot(
                     case 0x27: r[rd] = ~(r[rs] | r[rt]); break;
                     case 0x2A: r[rd] = (int32_t(r[rs]) < int32_t(r[rt])) ? 1u : 0u; break;
                     case 0x2B: r[rd] = (r[rs] < r[rt]) ? 1u : 0u; break;
+                    case 0x2C: r[rd] = (int32_t(r[rs]) > int32_t(r[rt])) ? r[rs] : r[rt]; break; // Allegrex MAX
+                    case 0x2D: r[rd] = (int32_t(r[rs]) < int32_t(r[rt])) ? r[rs] : r[rt]; break; // Allegrex MIN
                     default: stop = "SPECIAL fn=" + hex32(fn) + " ins=" + hex32(ins) + " pc=" + hex32(pc); ok = false; break;
                 }
                 break;
