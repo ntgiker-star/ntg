@@ -137,8 +137,10 @@ std::string traceFirstBoot(
     r[29] = stackTop - 80u; r[4] = argLen; r[5] = argPtr; r[31] = kExitSentinel;
 
     uint32_t pc = e_entry, npc = pc + 4u, stubCalls = 0, lastStub = 0, streak = 0;
-uint32_t pendingEntry = 0, pendingStack = 0x8000u, lastThreadId = 0;
-    
+    uint32_t pendingEntry = 0, pendingStack = 0x8000u, lastThreadId = 0;
+    uint32_t heapNext = (p_vaddr + p_memsz + 0xFFFFu) & ~0xFFFFu;
+    std::unordered_map<uint32_t, uint32_t> memBlocks;
+    uint32_t nextMemId = 1;
     constexpr uint64_t kMaxSteps = 15000000ULL;
     std::string stop = "batas langkah (15M instruksi)";
     o << "\nJejak panggilan stub sce* (dry-run, $v0=0):\n";
@@ -161,22 +163,35 @@ uint32_t pendingEntry = 0, pendingStack = 0x8000u, lastThreadId = 0;
                 break;
             }
             uint32_t ret = 0;
-if (sit->second.nid == 0x446D8DE6u) { // sceKernelCreateThread
-    pendingEntry = r[5];
-    pendingStack = r[7] ? r[7] : 0x8000u;
-    lastThreadId = 1;
-    ret = lastThreadId;
-} else if (sit->second.nid == 0xF475845Du && r[4] == lastThreadId && pendingEntry) { // sceKernelStartThread
-    o << "    --> LOMPAT KE user_main @ " << hex32(pendingEntry) << "\n";
-    uint32_t newSp = stackTop - 0x10000u;
-    r[29] = newSp; r[4] = r[5]; r[5] = r[6]; r[31] = kExitSentinel;
-    pc = pendingEntry; npc = pc + 4u;
-    pendingEntry = 0;
-    continue;
-}
-r[2] = ret; pc = r[31]; npc = pc + 4u;
-continue;
-
+            if (sit->second.nid == 0x446D8DE6u) { // sceKernelCreateThread
+                pendingEntry = r[5];
+                pendingStack = r[7] ? r[7] : 0x8000u;
+                lastThreadId = 1;
+                ret = lastThreadId;
+            } else if (sit->second.nid == 0xF475845Du && r[4] == lastThreadId && pendingEntry) { // sceKernelStartThread
+                o << "    --> LOMPAT KE user_main @ " << hex32(pendingEntry) << "\n";
+                uint32_t newSp = stackTop - 0x10000u;
+                r[29] = newSp; r[4] = r[5]; r[5] = r[6]; r[31] = kExitSentinel;
+                pc = pendingEntry; npc = pc + 4u;
+                pendingEntry = 0;
+                continue;
+            } else if (sit->second.nid == 0x237DBD4Fu) { // sceKernelAllocPartitionMemory
+                uint32_t reqSize = (r[7] + 0xFFu) & ~0xFFu;
+                if (heapNext + reqSize <= kRamBase + kRamSize) {
+                    uint32_t id = nextMemId++;
+                    memBlocks[id] = heapNext;
+                    o << "    --> ALLOC id=" << id << " addr=" << hex32(heapNext) << " size=" << hex32(reqSize) << "\n";
+                    heapNext += reqSize;
+                    ret = id;
+                } else {
+                    ret = 0x800200D9u;
+                }
+            } else if (sit->second.nid == 0x9D9A5BA1u) { // sceKernelGetBlockHeadAddr
+                auto it = memBlocks.find(r[4]);
+                ret = (it != memBlocks.end()) ? it->second : 0;
+            }
+            r[2] = ret; pc = r[31]; npc = pc + 4u;
+            continue;
         }
 
         uint32_t ins = 0;
@@ -374,7 +389,7 @@ std::string inspectAndTraceElf(const uint8_t* data, size_t size) {
             if (lenW < 5 || lenW > 8) break;
             uint32_t nOff = 0, nidOff = 0;
             std::string libName = "(?)";
-                    if (v2o(namePtr, 1, nOff)) readLibName(data, size, nOff, libName);
+            if (v2o(namePtr, 1, nOff)) readLibName(data, size, nOff, libName);
             LibSummary ls{libName, lMaj, lMin, cnt, {}};
             if (cnt && cnt <= 512 && v2o(nidPtr, uint32_t(cnt) * 4u, nidOff)) {
                 for (uint16_t i = 0; i < cnt; ++i) {
@@ -399,4 +414,3 @@ std::string inspectAndTraceElf(const uint8_t* data, size_t size) {
     return h.str() + trOut + no.str();
 }
 // END_OF_PSP_BOOT_CPP
-
